@@ -815,6 +815,42 @@ def status():
         "entities": ENTITIES
     })
 
+# ==================== 同步引擎 JS 分发 ====================
+
+SYNC_ENGINE_JS = """
+(function(global){'use strict';
+const WORKBENCH_DATA_KEY='workbench-data';const SYNC_CONFIG_KEY='workbench-sync-config';
+const DEFAULT_CONFIG={serverUrl:'',syncInterval:30000,commandPollInterval:10000,autoSync:true,sseEnabled:true,debug:false};
+let config={...DEFAULT_CONFIG};let sseSource=null,syncTimer=null,commandTimer=null,isSyncing=false,lastSyncTime=0,localChangeQueue=[],connected=false;
+function log(...a){if(config.debug)console.log('[SyncEngine]',...a);}
+function getWBD(){try{const r=localStorage.getItem(WORKBENCH_DATA_KEY);if(r)return JSON.parse(r);}catch(e){}return null;}
+function setWBD(d){localStorage.setItem(WORKBENCH_DATA_KEY,JSON.stringify(d));window.dispatchEvent(new CustomEvent('workbench-data-updated',{detail:d}));window.dispatchEvent(new Event('storage'));}
+function mergeByIds(exist,incoming,idF=['id','note_id','url']){const r=[...exist];const m=new Map();r.forEach((it,i)=>{for(const f of idF){if(it[f]){m.set(f+':'+it[f],i);break;}}});let added=0;for(const it of incoming){let found=false;for(const f of idF){if(it[f]){const k=f+':'+it[f];if(m.has(k)){const idx=m.get(k);r[idx]={...r[idx],...it,updatedAt:new Date().toISOString()};found=true;break;}}}if(!found){r.push({...it,importedAt:new Date().toISOString()});added++;}}return{list:r,added};}
+function connectSSE(){if(!config.sseEnabled||!config.serverUrl)return;try{if(sseSource)sseSource.close();sseSource=new EventSource(config.serverUrl+'/api/sse');sseSource.onopen=()=>{connected=true;log('SSE已连接');updateInd('connected');};sseSource.onmessage=(e)=>{try{handleSSE(JSON.parse(e.data));}catch(err){}};sseSource.onerror=()=>{connected=false;updateInd('disconnected');sseSource.close();setTimeout(connectSSE,5000);};}catch(e){setTimeout(connectSSE,10000);}}
+function handleSSE(msg){log('SSE:',msg.type);switch(msg.type){case'connected':updateInd('connected');break;case'command':pollCmd();break;case'entity_update':case'sync':case'merge':case'batch':pullSync();break;case'task_progress':showNotif('任务:'+msg.data?.message);break;case'notification':showNotif(msg.data?.message||'通知');break;}}
+function pollCmd(){if(!config.serverUrl)return;fetch(config.serverUrl+'/api/commands').then(r=>r.json()).then(res=>{if(res.commands&&res.commands.length>0)res.commands.forEach(c=>execCmd(c));}).catch(e=>log('轮询失败',e));}
+async function execCmd(cmd){log('执行:',cmd.action);let result={ok:true};try{const wd=getWBD()||{};const d=cmd.data||{};switch(cmd.action){case'show_notification':showNotif(d.message||'通知');break;case'add':{const l=wd[cmd.entity]||[];const m=mergeByIds(l,Array.isArray(d)?d:[d]);wd[cmd.entity]=m.list;result.added=m.added;break;}case'clear':wd[cmd.entity]=[];result.cleared=true;break;case'reload':case'pull':await pullSync();result.pulled=true;break;case'refresh':location.reload();break;}if(cmd.action!=='pull'&&cmd.action!=='reload'&&cmd.action!=='refresh'){wd.lastSync=new Date().toISOString();setWBD(wd);}}catch(e){result={ok:false,error:e.message};}try{await fetch(config.serverUrl+'/api/commands/'+cmd.id+'/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});}catch(e){}showNotif('命令已执行:'+cmd.action);}
+async function pullSync(){if(!config.serverUrl||isSyncing)return;isSyncing=true;try{const res=await fetch(config.serverUrl+'/api/sync');const sd=await res.json();const ld=getWBD()||{};const m={...ld};for(const k of Object.keys(sd)){if(Array.isArray(sd[k])&&Array.isArray(m[k])){const r=mergeByIds(m[k],sd[k]);m[k]=r.list;}else if(k!=='lastSync'&&k!=='metadata'){m[k]=sd[k];}}m.lastSync=new Date().toISOString();setWBD(m);lastSyncTime=Date.now();updateInd('synced');}catch(e){updateInd('error');}finally{isSyncing=false;}}
+async function mergeSync(){if(!config.serverUrl||isSyncing)return;isSyncing=true;try{const ld=getWBD();if(!ld)return;await fetch(config.serverUrl+'/api/sync/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ld)});await pullSync();}catch(e){}finally{isSyncing=false;}}
+function startTimers(){stopTimers();if(config.autoSync)syncTimer=setInterval(async()=>{await mergeSync();},config.syncInterval);commandTimer=setInterval(pollCmd,config.commandPollInterval);}
+function stopTimers(){if(syncTimer){clearInterval(syncTimer);syncTimer=null;}if(commandTimer){clearInterval(commandTimer);commandTimer=null;}}
+function createInd(){if(document.getElementById('sync-indicator'))return;const i=document.createElement('div');i.id='sync-indicator';i.style.cssText='position:fixed;bottom:16px;right:16px;z-index:99999;display:flex;align-items:center;gap:6px;padding:6px 14px;border-radius:20px;font-size:12px;font-family:-apple-system,sans-serif;background:rgba(100,116,139,0.9);color:white;box-shadow:0 2px 12px rgba(0,0,0,0.15);cursor:pointer;transition:all 0.3s;backdrop-filter:blur(8px);';i.innerHTML='<span style="width:8px;height:8px;border-radius:50%;background:#fbbf24;display:inline-block;"></span><span style="font-size:12px;">连接中</span>';document.body.appendChild(i);}
+function updateInd(s){const i=document.getElementById('sync-indicator');if(!i)return;const dot=i.children[0];const txt=i.children[1];const st={connected:['#22c55e','已连接'],synced:['#22c55e','已同步'],disconnected:['#ef4444','已断开'],error:['#ef4444','同步错误'],pending:['#fbbf24','连接中']}[s]||['#fbbf24','连接中'];if(dot)dot.style.background=st[0];if(txt)txt.textContent=st[1];}
+function showNotif(msg,type){const n=document.createElement('div');n.style.cssText='position:fixed;top:16px;right:16px;z-index:99999;padding:10px 18px;border-radius:8px;font-size:13px;font-family:-apple-system,sans-serif;background:'+(type==='error'?'#ef4444':type==='done'?'#22c55e':'#3b82f6')+';color:white;box-shadow:0 4px 16px rgba(0,0,0,0.2);max-width:360px;word-break:break-word;';n.textContent=msg;document.body.appendChild(n);setTimeout(()=>{n.style.opacity='0';n.style.transition='opacity 0.3s';setTimeout(()=>n.remove(),300);},4000);}
+function getCfg(){try{const r=localStorage.getItem(SYNC_CONFIG_KEY);if(r)return{...DEFAULT_CONFIG,...JSON.parse(r)};}catch(e){}return{...DEFAULT_CONFIG};}
+function saveCfg(c){const cur=getCfg();localStorage.setItem(SYNC_CONFIG_KEY,JSON.stringify({...cur,...c}));config={...cur,...c};}
+const WS={init(url,opt={}){config={...DEFAULT_CONFIG,...opt};if(url)config.serverUrl=url;saveCfg(config);createInd();if(config.serverUrl){updateInd('pending');connectSSE();startTimers();setTimeout(()=>mergeSync(),1000);log('同步引擎已启动');}},pull:pullSync,merge:mergeSync,isConnected:()=>connected};
+global.WorkbenchSync=WS;})(window);
+"""
+
+@app.route("/api/sync-engine.js", methods=["GET"])
+def serve_sync_engine():
+    """提供同步引擎 JS 文件，供书签或工作台加载"""
+    return Response(SYNC_ENGINE_JS, mimetype="application/javascript", headers={
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-cache"
+    })
+
 @app.route("/", methods=["GET"])
 def root():
     return jsonify({
