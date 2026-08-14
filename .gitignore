@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+workbench_data.json
+automation_log.jsonl
+command_queue.json
+event_log.jsonl
+*.log
+.DS_Store
+node_modules/
