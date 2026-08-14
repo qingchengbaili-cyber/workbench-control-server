@@ -10,14 +10,10 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.0
       - key: DATA_FILE
-        value: /data/workbench_data.json
+        value: workbench_data.json
       - key: LOG_FILE
-        value: /data/automation_log.jsonl
+        value: automation_log.jsonl
       - key: COMMANDS_FILE
-        value: /data/command_queue.json
+        value: command_queue.json
       - key: EVENTS_FILE
-        value: /data/event_log.jsonl
-    disk:
-      name: data
-      mountPath: /data
-      sizeGB: 1
+        value: event_log.jsonl
